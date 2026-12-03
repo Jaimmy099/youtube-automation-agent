@@ -36,6 +36,8 @@ const { FeedSimulatorService } = require('./utils/feed-simulator-service');
 const { OpportunityRadarService } = require('./utils/opportunity-radar-service');
 const { LocalizationDubbingService, SUPPORTED_LANGUAGES } = require('./utils/localization-dubbing-service');
 const { DemoSeedService } = require('./utils/demo-seed-service');
+const { ChannelLaunchService } = require('./utils/channel-launch-service');
+const { ProfitEngine } = require('./utils/profit-engine');
 const { version } = require('./package.json');
 const chalk = require('chalk');
 
@@ -70,6 +72,8 @@ class YouTubeAutomationAgent {
     this.feedSimulator = null;
     this.radar = null;
     this.localization = null;
+    this.launch = null;
+    this.profit = null;
     this.setupRequired = false;
     this.localOnlyMode = false;
     this.demoMode = Boolean(options.demoMode || process.env.DEMO_MODE === '1' || process.argv.includes('--demo'));
@@ -100,6 +104,8 @@ class YouTubeAutomationAgent {
         this.feedSimulator = new FeedSimulatorService(this.db, null, { logger: this.logger });
         this.radar = new OpportunityRadarService(this.db, null, { logger: this.logger });
         this.localization = new LocalizationDubbingService(this.db, null, null, null, { logger: this.logger, dataRoot: path.join(demoDir, 'localizations') });
+        this.profit = new ProfitEngine(this.db, { logger: this.logger });
+        this.launch = new ChannelLaunchService(this.db, null, { logger: this.logger, profitEngine: this.profit });
         this.setupRequired = false;
         this.setupAPI();
         this.isInitialized = true;
@@ -141,6 +147,12 @@ class YouTubeAutomationAgent {
       this.readiness = new ProductionReadinessService(this.db, this.credentials);
       this.feedSimulator = new FeedSimulatorService(this.db, this.credentials, { logger: this.logger });
       this.radar = new OpportunityRadarService(this.db, this.credentials, { logger: this.logger });
+      this.profit = new ProfitEngine(this.db, { logger: this.logger });
+      this.launch = new ChannelLaunchService(this.db, this.credentials, {
+        logger: this.logger,
+        profitEngine: this.profit,
+        aiTextService: new AITextService(this.credentials?.credentials || {})
+      });
 
       const localGenReady = !credentialsValid && this.credentials.hasLocalGenerationReady();
       if (!credentialsValid && !localGenReady) {
@@ -592,7 +604,7 @@ class YouTubeAutomationAgent {
 
     this.app.get('/api/dashboard', async (_req, res) => {
       try {
-        const [stats, jobs, pipeline, schedule, events, notifications, profile, settings, ideas, analytics, learning, activation, channelStrategy, operatorRuns, readiness, engagement, experiments, opportunities] = await Promise.all([
+        const [stats, jobs, pipeline, schedule, events, notifications, profile, settings, ideas, analytics, learning, activation, channelStrategy, operatorRuns, readiness, engagement, experiments, opportunities, channelLaunch] = await Promise.all([
           this.db.getStats(),
           this.db.listGenerationJobs(20),
           this.db.getPipelineOverview(50),
@@ -629,12 +641,15 @@ class YouTubeAutomationAgent {
             : Promise.resolve({ experiments: [], candidates: [], activeCount: 0, awaitingDecisionCount: 0, evidencePolicy: 'Finish setup to create a controlled growth experiment.' }),
           this.radar
             ? this.radar.listOpportunities({ limit: 40 })
-            : Promise.resolve([])
+            : Promise.resolve([]),
+          this.launch
+            ? this.launch.getStatus()
+            : Promise.resolve({ completed: false, launch: null, profile: null })
         ]);
         if (this.telemetry) void this.telemetry.sync(activation);
         res.json({
           stats, jobs, pipeline, schedule, events, notifications, profile, settings, ideas, analytics, learning, activation,
-          channelStrategy, operatorRuns, readiness, engagement, experiments, opportunities,
+          channelStrategy, operatorRuns, readiness, engagement, experiments, opportunities, channelLaunch,
           recipes: listRecipes(),
           captionStyles: listCaptionStyles(),
           supportedLanguages: SUPPORTED_LANGUAGES,
@@ -1000,6 +1015,93 @@ class YouTubeAutomationAgent {
         return res.json({ success: true, result: await this.db.saveChannelStrategy(strategy) });
       } catch (error) {
         return res.status(400).json({ success: false, error: error.message });
+      }
+    });
+
+    // One-time channel launch: profitable niche + unique, catchy channel name
+    const launchInput = (body = {}) => {
+      const list = (value, max) => (Array.isArray(value) ? value : String(value || '').split(','))
+        .map(item => String(item).trim()).filter(Boolean).slice(0, max).map(item => item.slice(0, 100));
+      const budget = body.monthlyBudget === undefined || body.monthlyBudget === null || body.monthlyBudget === ''
+        ? undefined : Number(body.monthlyBudget);
+      if (budget !== undefined && (!Number.isFinite(budget) || budget < 0 || budget > 10000000)) {
+        throw Object.assign(new Error('monthlyBudget must be a number from 0 to 10000000'), { status: 400 });
+      }
+      if (body.name !== undefined && (typeof body.name !== 'string' || body.name.trim().length > 60)) {
+        throw Object.assign(new Error('name must be a string of 60 characters or less'), { status: 400 });
+      }
+      return {
+        interests: list(body.interests, 10),
+        avoidNiches: list(body.avoidNiches, 25),
+        extraNames: list(body.extraNames, 20),
+        facelessOnly: body.facelessOnly !== false,
+        liveResearch: body.liveResearch !== false,
+        monthlyBudget: budget,
+        region: typeof body.region === 'string' ? body.region.trim().toUpperCase().slice(0, 2) : undefined,
+        nicheId: typeof body.nicheId === 'string' ? body.nicheId.trim() : undefined,
+        launchId: typeof body.launchId === 'string' ? body.launchId.trim() : undefined,
+        name: typeof body.name === 'string' ? body.name.trim() : undefined,
+        subNiche: typeof body.subNiche === 'string' ? body.subNiche.slice(0, 120) : undefined,
+        audience: typeof body.audience === 'string' ? body.audience.slice(0, 300) : undefined,
+        brandVoice: typeof body.brandVoice === 'string' ? body.brandVoice.slice(0, 300) : undefined,
+        force: body.force === true,
+        confirmed: body.confirmed === true,
+        activate: body.activate === true,
+        acceptUnverifiedName: body.acceptUnverifiedName === true
+      };
+    };
+    const launchRoute = handler => async (req, res) => {
+      try {
+        if (!this.launch) return res.status(503).json({ success: false, error: 'Channel launch is not initialized' });
+        return res.json({ success: true, result: await handler(launchInput(req.body || {}), req) });
+      } catch (error) {
+        return res.status(error.status || 400).json({ success: false, error: error.message, availability: error.availability });
+      }
+    };
+    this.app.get('/api/launch', async (_req, res) => {
+      if (!this.launch) return res.status(503).json({ success: false, error: 'Channel launch is not initialized' });
+      return res.json({ success: true, result: await this.launch.getStatus() });
+    });
+    this.app.post('/api/launch/analyze', protect, launchRoute(input => this.launch.analyzeNiches(input)));
+    this.app.post('/api/launch/run', protect, launchRoute(input => this.launch.run(input)));
+    this.app.post('/api/launch/names', protect, launchRoute(input => this.launch.suggestNames(input)));
+    this.app.post('/api/launch/check-name', protect, launchRoute(input => {
+      if (!input.name) throw Object.assign(new Error('name is required'), { status: 400 });
+      return this.launch.checkNameAvailability(input.name).then(availability => ({
+        ...this.launch.scoreName(input.name, input.nicheId),
+        availability
+      }));
+    }));
+    this.app.post('/api/launch/confirm', protect, launchRoute(input => this.launch.confirm(input)));
+
+    // Always-on profit and monetization views
+    this.app.get('/api/profit/estimate', async (req, res) => {
+      try {
+        const topic = String(req.query.topic || '').trim();
+        if (!topic || topic.length > 200) return res.status(400).json({ success: false, error: 'topic is required (200 characters or less)' });
+        const engine = this.profit || new ProfitEngine(this.db, { logger: this.logger });
+        const result = engine.estimateTopic(topic, {
+          economics: await engine.channelEconomics(),
+          launchProfile: await this.db.getLaunchProfile(),
+          channelStrategy: await this.db.getChannelStrategy(),
+          length: ['short', 'medium', 'long'].includes(req.query.length) ? req.query.length : 'medium'
+        });
+        return res.json({ success: true, result });
+      } catch (error) {
+        return res.status(500).json({ success: false, error: error.message });
+      }
+    });
+    this.app.get('/api/content/:productionId/monetization', async (req, res) => {
+      try {
+        const bundle = await this.db.getProductionBundle(req.params.productionId);
+        if (!bundle) return res.status(404).json({ success: false, error: 'Content not found' });
+        const result = await this.operator.compliance.evaluate(
+          { ...bundle, containsSyntheticMedia: bundle.provenance?.containsSyntheticMedia === true },
+          { launchProfile: await this.db.getLaunchProfile() }
+        );
+        return res.json({ success: true, result });
+      } catch (error) {
+        return res.status(500).json({ success: false, error: error.message });
       }
     });
 
@@ -1813,6 +1915,16 @@ class YouTubeAutomationAgent {
       generated.researchSources = Array.isArray(strategyContext.researchSources)
         ? strategyContext.researchSources
         : [];
+      // Always on: attach the profit estimate the script writer optimises for.
+      try {
+        generated.profit = await this.agents.strategy.estimateProfit(generated.topic, {
+          length,
+          angle: generated.angle,
+          keywords: generated.keywords
+        });
+      } catch (error) {
+        this.logger.warn(`Profit estimate unavailable: ${error.message}`);
+      }
       return generated;
     });
     this.logger.info(`Strategy generated: ${strategy.topic}`);
@@ -1852,6 +1964,9 @@ class YouTubeAutomationAgent {
       () => this.agents.production.processContent({ strategy, script, thumbnail, seo: seoData, jobId })
     );
     this.logger.info('Production processing complete');
+
+    // Always on: add the disclaimers and disclosures monetization requires.
+    this.applyMonetizationRequirements(productionData, await this.getLaunchProfileSafe());
 
     // Re-persist reused production artifacts in case a restart happened between checkpointing and persistence.
     const contentId = await this.db.saveProductionData(productionData);
@@ -1909,6 +2024,22 @@ class YouTubeAutomationAgent {
         scheduledFor: scheduleEntry ? scheduleEntry.publishTime : null
       };
     });
+  }
+
+  async getLaunchProfileSafe() {
+    try {
+      return this.db?.getLaunchProfile ? await this.db.getLaunchProfile() : null;
+    } catch (_error) {
+      return null;
+    }
+  }
+
+  applyMonetizationRequirements(productionData, launchProfile = null) {
+    const compliance = this.operator?.compliance;
+    if (!compliance) return productionData;
+    productionData.seo = compliance.applyRequiredDisclosures(productionData.seo || {}, productionData, launchProfile);
+    productionData.madeForKids = compliance.isMadeForKids(productionData, compliance.resolveNiche(productionData, launchProfile));
+    return productionData;
   }
 
   async runGenerationStage(jobId, stage, progress, producer) {
@@ -2115,6 +2246,8 @@ class YouTubeAutomationAgent {
       containsSyntheticMedia: bundle.provenance?.containsSyntheticMedia === true,
       scenes: bundle.scenes || []
     };
+    this.applyMonetizationRequirements(productionData, await this.getLaunchProfileSafe());
+    if (editorData.description !== undefined) editorData.description = productionData.seo.description;
     const profile = await this.db.getChannelProfile() || {};
     const quality = await this.operator.runQualityChecks(productionData, profile);
     if (!quality.passed) {
@@ -2143,7 +2276,8 @@ class YouTubeAutomationAgent {
         audio: productionData.assets.audio,
         captions: productionData.assets.captions,
         privacyStatus: editorData.privacyStatus || process.env.DEFAULT_PRIVACY_STATUS || 'private',
-        containsSyntheticMedia: productionData.containsSyntheticMedia
+        containsSyntheticMedia: productionData.containsSyntheticMedia,
+        madeForKids: productionData.madeForKids === true
       };
       await this.db.updateScheduleEntry(scheduleEntry);
       await this.agents.publishing.loadPublishQueue();

@@ -1,5 +1,7 @@
 const { Logger } = require('../utils/logger');
 const { AITextService } = require('../utils/ai-text-service');
+const { ProfitEngine } = require('../utils/profit-engine');
+const { MonetizationComplianceService } = require('../utils/monetization-compliance-service');
 
 class ContentStrategyAgent {
   constructor(db, credentials) {
@@ -10,6 +12,40 @@ class ContentStrategyAgent {
     this.competitorData = [];
     this.contentCalendar = [];
     this.aiTextService = new AITextService(credentials?.credentials || credentials || {});
+    // Always on: every topic is scored for profit and checked against monetization rules.
+    this.profit = new ProfitEngine(db, { logger: this.logger });
+    this.launchProfile = null;
+  }
+
+  async loadLaunchProfile() {
+    try {
+      this.launchProfile = this.db.getLaunchProfile ? await this.db.getLaunchProfile() : null;
+    } catch (_error) {
+      this.launchProfile = null;
+    }
+    return this.launchProfile;
+  }
+
+  async profitContext(channelStrategy = null) {
+    const launchProfile = await this.loadLaunchProfile();
+    const strategy = channelStrategy || (this.db.getChannelStrategy ? await this.db.getChannelStrategy().catch(() => null) : null);
+    return { economics: await this.profit.channelEconomics(), launchProfile, channelStrategy: strategy };
+  }
+
+  /** Profit estimate for one topic (used by the pipeline once the length is known). */
+  async estimateProfit(topic, options = {}) {
+    const context = await this.profitContext();
+    return this.profit.estimateTopic(topic, { ...context, ...options });
+  }
+
+  launchPromptBlock() {
+    const launch = this.launchProfile;
+    if (!launch) return '';
+    return `Channel niche (chosen at launch): ${launch.nicheName || launch.nicheId}${launch.subNiche ? ` / ${launch.subNiche}` : ''}. Channel name: ${launch.channelName}. Stay inside this niche.`;
+  }
+
+  profitCandidateCount(targetCount) {
+    return Math.min(10, targetCount * 2 + 1);
   }
 
   async initialize() {
@@ -242,8 +278,8 @@ class ContentStrategyAgent {
         topic = requestedTopic;
         angle = await this.generateAngle(topic);
       } else {
-        // Select from trending topics
-        const selectedTopic = this.selectOptimalTopic();
+        // Select the most profitable readable topic
+        const selectedTopic = await this.selectProfitableTopic();
         topic = selectedTopic.topic;
         angle = await this.generateAngle(topic);
       }
@@ -333,12 +369,45 @@ class ContentStrategyAgent {
       }))
     };
 
-    let plan = await this.generateAutonomousPlanWithAI(channelStrategy, research, targetCount);
-    plan = this.normalizeAutonomousPlan(plan, channelStrategy, targetCount, research);
-    if (plan.length < targetCount) {
-      const fallback = this.buildFallbackAutonomousPlan(channelStrategy, research, targetCount);
-      plan = this.normalizeAutonomousPlan([...plan, ...fallback], channelStrategy, targetCount, research);
+    const profitContext = await this.profitContext(channelStrategy);
+    const candidateCount = this.profitCandidateCount(targetCount);
+    let candidates = await this.generateAutonomousPlanWithAI(channelStrategy, research, candidateCount);
+    candidates = this.normalizeAutonomousPlan(candidates, channelStrategy, candidateCount, research);
+    if (candidates.length < candidateCount) {
+      const fallback = this.buildFallbackAutonomousPlan(channelStrategy, research, candidateCount);
+      candidates = this.normalizeAutonomousPlan([...candidates, ...fallback], channelStrategy, candidateCount, research);
     }
+
+    // Always on: keep the most profitable ideas.
+    const signalViews = new Map(signals.map(signal => [signal.topic.toLowerCase(), Math.max(0, ...(signal.evidence || []).map(source => Number(source.views || 0)))]));
+    const ranked = this.profit.rankCandidates(
+      candidates.map(item => ({
+        ...item,
+        signalViews: signalViews.get(item.topic.toLowerCase()) || 0,
+        // Ideas backed by real research evidence carry proven demand; unproven ones carry risk.
+        demandScore: item.sourceUrls?.length ? 80 : 40
+      })),
+      profitContext
+    );
+    const plan = ranked.slice(0, targetCount).map(({ signalViews: _views, profit, ...item }) => ({
+      ...item,
+      profit: {
+        nicheName: profit.nicheName,
+        profitScore: profit.profitScore,
+        rpm: profit.rpm,
+        expectedRevenue: profit.expectedRevenue,
+        expectedCost: profit.expectedCost,
+        expectedProfit: profit.expectedProfit,
+        currency: profit.currency,
+        confidence: profit.confidence
+      }
+    }));
+    research.profitRanking = {
+      candidatesConsidered: ranked.length,
+      basis: ranked[0]?.profit?.rpm?.basis || 'benchmark_estimate',
+      rejected: ranked.slice(targetCount).map(item => ({ topic: item.topic, profitScore: item.profit.profitScore }))
+    };
+    if (profitContext.launchProfile) research.launchProfile = profitContext.launchProfile;
 
     return { research, plan };
   }
@@ -361,6 +430,9 @@ Primary KPI: ${channelStrategy.primary_kpi || 'views'}
 Target: ${channelStrategy.target_value || 'not set'} per ${channelStrategy.target_window_days || 28} days
 Monthly production budget: ${channelStrategy.monthly_budget ?? 'not set'} ${channelStrategy.outcome_currency || 'USD'}
 Constraints: ${channelStrategy.constraints || 'none'}
+${this.launchPromptBlock()}
+Profit goal: the channel exists to make a profit. Favour topics advertisers pay well for, that suit 8+ minute videos (mid-roll ads), and that naturally fit a relevant, disclosed affiliate recommendation. Each idea must be a genuinely different video, not a template variation of another.
+${MonetizationComplianceService.promptRules()}
 Research signals: ${JSON.stringify(research.signals)}
 Allowed source catalog: ${JSON.stringify(research.sourceCatalog)}
 Recent topics to avoid repeating: ${JSON.stringify(research.recentTopics)}
@@ -384,8 +456,12 @@ Do not invent trend data, statistics, sources, URLs, or factual claims. Use only
       .map(signal => signal.topic)
       .filter(topic => topic.includes(' ') && topic.length >= 8 && !recent.has(topic.toLowerCase()));
     const pillars = channelStrategy.contentPillars || [];
-    const pillarTopics = pillars.map(pillar => `${pillar}: a practical guide for ${channelStrategy.audience}`);
-    const candidates = [...readableSignals, ...pillarTopics, ...this.getEvergreenFallbackTopics()];
+    const angles = ['a practical guide for', 'common mistakes for', 'what actually works for'];
+    const pillarTopics = pillars.flatMap((pillar, index) => [0, 1].map(offset =>
+      `${pillar}: ${angles[(index + offset) % angles.length]} ${channelStrategy.audience}`
+    ));
+    const candidates = [...readableSignals, ...pillarTopics, ...this.getEvergreenFallbackTopics()]
+      .filter(topic => !recent.has(String(topic).toLowerCase()));
 
     return candidates.slice(0, targetCount).map((topic, index) => ({
       topic,
@@ -434,6 +510,7 @@ Do not invent trend data, statistics, sources, URLs, or factual claims. Use only
   }
 
   async generateContentStrategyWithAI(requestedTopic = null) {
+    await this.loadLaunchProfile();
     if (!this.aiTextService.isAvailable()) {
       this.logger.info('Using template content strategy generation because no AI text provider is configured');
       return null;
@@ -456,6 +533,9 @@ Return only valid JSON with this exact shape:
 Requested topic: ${requestedTopic || 'none'}
 Trending topics available: ${trendingTopics || 'Technology Trends'}
 Channel target audience: ${process.env.TARGET_AUDIENCE || 'General audience interested in educational content'}
+${this.launchPromptBlock()}
+Profit goal: when no topic is requested, choose the most profitable advertiser-friendly topic for this channel.
+${MonetizationComplianceService.promptRules()}
 Avoid fabricated claims and unsupported numbers.`;
 
     try {
@@ -518,6 +598,25 @@ Avoid fabricated claims and unsupported numbers.`;
 
     return allowed.has(titleCased) ? titleCased : this.selectContentType(topic);
   }
+  /** Always on: choose among readable trends, launch pillars, and evergreen topics by profit. */
+  async selectProfitableTopic() {
+    const context = await this.profitContext();
+    const recent = new Set(this.getRecentTopics().map(topic => String(topic).toLowerCase()));
+    const trending = this.trendingTopics
+      .filter(topic => topic.topic.trim().includes(' ') && topic.topic.trim().length >= 8)
+      .map(topic => ({ topic: topic.topic, demandScore: Math.min(100, 40 + topic.score * 10) }));
+    const pillars = (context.launchProfile?.pillars || context.channelStrategy?.contentPillars || [])
+      .flatMap(pillar => [`${pillar} explained simply`, `${pillar}: mistakes beginners make`, `${pillar}: what actually works`]);
+    const candidates = [...trending, ...pillars.map(topic => ({ topic })), ...this.getEvergreenFallbackTopics().map(topic => ({ topic }))]
+      .filter(candidate => !recent.has(candidate.topic.toLowerCase()));
+    if (!candidates.length) return this.selectOptimalTopic();
+    const ranked = this.profit.rankCandidates(candidates, context);
+    // Pick among the top three so consecutive videos do not repeat one formula.
+    const pick = ranked[Math.floor(Math.random() * Math.min(3, ranked.length))];
+    this.logger.info(`Profit engine picked "${pick.topic}" (score ${pick.profit.profitScore}, ${pick.profit.nicheName})`);
+    return { topic: pick.topic, score: pick.profit.profitScore, profit: pick.profit };
+  }
+
   selectOptimalTopic() {
     // Use scoring algorithm to select best topic
     const recentTopics = this.getRecentTopics();

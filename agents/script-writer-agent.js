@@ -1,5 +1,7 @@
 const { Logger } = require('../utils/logger');
 const { AITextService } = require('../utils/ai-text-service');
+const { ProfitEngine } = require('../utils/profit-engine');
+const { MonetizationComplianceService } = require('../utils/monetization-compliance-service');
 
 class ScriptWriterAgent {
   constructor(db, credentials) {
@@ -8,6 +10,7 @@ class ScriptWriterAgent {
     this.logger = new Logger('ScriptWriter');
     this.templates = this.loadTemplates();
     this.aiTextService = new AITextService(credentials?.credentials || credentials || {});
+    this.profitEngine = new ProfitEngine(db);
   }
 
   async initialize() {
@@ -135,6 +138,9 @@ Channel constraints: ${strategy.channelConstraints || 'none beyond the factual-s
 Preferred call to action: ${strategy.callToAction || 'invite the viewer to subscribe'}
 Keywords: ${(strategy.keywords || []).join(', ')}
 Research sources: ${JSON.stringify(strategy.researchSources || [])}
+${strategy.profit ? this.profitEngine.promptBlock(strategy.profit) : ''}
+${MonetizationComplianceService.promptRules()}
+Write an original script with its own structure and wording; it must not read like a template reused from other videos.
 Avoid fabricated statistics, unsupported claims, and fake urgency. List every externally verifiable factual claim in claims. Use only exact URLs from Research sources; use an empty sourceUrls array when the supplied sources do not support a claim.`;
 
     try {

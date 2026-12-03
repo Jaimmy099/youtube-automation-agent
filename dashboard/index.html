@@ -22,6 +22,7 @@
       <p class="sidebar-label" aria-hidden="true">Workspace</p>
       <nav aria-label="Main navigation">
         <button class="nav-item active" data-view="overview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7.5" height="9.5" rx="1.5"/><rect x="13.5" y="3" width="7.5" height="5.5" rx="1.5"/><rect x="13.5" y="11.5" width="7.5" height="9.5" rx="1.5"/><rect x="3" y="15.5" width="7.5" height="5.5" rx="1.5"/></svg> Overview</button>
+        <button class="nav-item" data-view="launch"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3c3.5 2.2 5.2 5.6 5 10l-2.5 2.5h-5L7 13c-.2-4.4 1.5-7.8 5-10z"/><circle cx="12" cy="9.5" r="1.8"/><path d="M9.5 15.5L8 20l2.6-1.6M14.5 15.5L16 20l-2.6-1.6"/></svg> Channel launch <b id="launch-badge" class="badge hidden">1</b></button>
         <button class="nav-item" data-view="operator"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M18.7 5.3l-2.1 2.1M7.4 16.6l-2.1 2.1"/></svg> Autonomous operator</button>
         <button class="nav-item" data-view="pipeline"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h10M4 12h16M4 18h7"/><circle cx="17.5" cy="6" r="2"/><circle cx="14.5" cy="18" r="2"/></svg> Pipeline <b id="review-badge" class="badge hidden">0</b></button>
         <button class="nav-item" data-view="radar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><path d="M12 12l6.4-6.4"/></svg> Outlier radar <b id="radar-badge" class="badge hidden">0</b></button>
@@ -84,6 +85,26 @@
             <div id="notification-list" class="activity-list"></div>
           </article>
         </div>
+      </section>
+
+      <section id="launch-view" class="view">
+        <div class="section-intro">
+          <div><h2>One-time channel launch</h2><p>Find the most profitable niche for you, invent a catchy channel name, and check YouTube that nobody uses the name or @handle yet. Confirming saves the name, profile, and revenue-focused strategy every later video is built on.</p></div>
+        </div>
+        <div id="launch-status" class="panel"></div>
+        <form id="launch-form" class="panel launch-form">
+          <label><span>Your interests <small>(comma-separated, optional)</small></span><input name="interests" maxlength="400" placeholder="e.g., money, saving, investing"></label>
+          <label><span>Monthly production budget (USD) <small>(optional)</small></span><input name="monthlyBudget" type="number" min="0" step="1" placeholder="e.g., 100"></label>
+          <label class="check-row"><input name="facelessOnly" type="checkbox" checked> <span>Faceless channel (voiceover + visuals, no presenter)</span></label>
+          <button id="launch-run-button" type="submit" class="button primary">Find my niche &amp; name</button>
+        </form>
+        <div id="launch-proposal"></div>
+        <form id="profit-form" class="panel launch-form">
+          <label><span>Profit estimator: video topic</span><input name="topic" maxlength="200" placeholder="e.g., How to build an emergency fund" required></label>
+          <label><span>Length</span><select name="length"><option value="short">Short (2-4 min)</option><option value="medium" selected>Medium (8-12 min)</option><option value="long">Long (15-20 min)</option></select></label>
+          <button type="submit" class="button">Estimate profit</button>
+        </form>
+        <div id="profit-result"></div>
       </section>
 
       <section id="operator-view" class="view">

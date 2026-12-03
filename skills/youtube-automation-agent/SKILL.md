@@ -26,6 +26,9 @@ Add to your MCP client config (Claude Code, Cursor, Antigravity):
 ```
 
 ## Available Workflows
+0. **One-time Channel Launch (niche + unique name)**
+   - Call `launch_channel`, show the ranked niches and name availability, then `confirm_channel_launch` with `confirmed: true` only after the owner chooses.
+   - Use `check_channel_name`, `estimate_profit`, and `check_monetization` as needed. Monetization checks are always on and block approval.
 1. **Repo / Blog → Video + 3 Shorts**
    - Call `ingest_source_url` with a public GitHub repository or article URL.
    - Or run via CLI: `npx youtube-automation-agent create --from-url <url> --short`

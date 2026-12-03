@@ -156,6 +156,7 @@ function renderDashboard() {
   renderNotifications(state.notifications, state.events);
   renderPipeline(state.pipeline);
   renderRadar(state.opportunities || []);
+  renderLaunchStatus(state.channelLaunch || {});
   renderRecipePicker(state.recipes || []);
   renderCalendar(state.schedule);
   renderIdeas(state.ideas);
@@ -853,6 +854,7 @@ function switchView(view) {
   $$('.view').forEach(item => item.classList.toggle('active', item.id === `${view}-view`));
   const titles = {
     overview: ['OPERATOR OVERVIEW', 'Know what happens next.'],
+    launch: ['CHANNEL LAUNCH', 'Pick a profitable niche and a name nobody has.'],
     operator: ['AUTONOMOUS OPERATOR', 'Give YouTube Automation Agent the strategy.'],
     pipeline: ['CONTENT OPERATIONS', 'From idea to published.'],
     radar: ['OUTLIER RADAR', 'Find proven demand before producing.'],
@@ -1831,6 +1833,174 @@ function renderRecipePicker(recipes = []) {
     </button>
   `).join('');
 }
+
+function money(value) {
+  return value === null || value === undefined ? 'unknown' : `$${Number(value).toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
+}
+
+function renderLaunchStatus(status = {}) {
+  const box = $('#launch-status');
+  if (!box) return;
+  const badge = $('#launch-badge');
+  if (badge) badge.classList.toggle('hidden', Boolean(status.completed));
+  const kit = status.completed ? status.launch?.launchKit : null;
+  if (!kit) {
+    box.innerHTML = `<p class="eyebrow">NOT LAUNCHED YET</p><p>Run the launch once. It ranks every niche by estimated ad revenue, affiliate potential, ad-safety, and how well it suits automated production, then checks name ideas against YouTube.</p>`;
+    return;
+  }
+  box.innerHTML = `<p class="eyebrow">LAUNCHED</p>
+    <h3>${escapeHTML(kit.channelName)} <small>${escapeHTML(kit.handle || '')}</small></h3>
+    <div class="meta-line">${escapeHTML(kit.niche?.name || '')}${kit.niche?.subNiche ? ` · ${escapeHTML(kit.niche.subNiche)}` : ''}</div>
+    <p>${escapeHTML(kit.valueProposition || '')}</p>
+    <p><b>Pillars:</b> ${escapeHTML((kit.pillars || []).join(' · '))}</p>
+    <details><summary>Channel description and keywords</summary><pre class="launch-pre">${escapeHTML(kit.channelDescription || '')}\n\nKeywords: ${escapeHTML((kit.channelKeywords || []).join(', '))}</pre></details>
+    <details><summary>Setup checklist</summary><ol>${(kit.setupChecklist || []).map(step => `<li>${escapeHTML(step)}</li>`).join('')}</ol></details>
+    <details><summary>Monetization roadmap</summary><ul>${(kit.monetizationRoadmap || []).map(step => `<li>${escapeHTML(step)}</li>`).join('')}</ul></details>
+    <details><summary>First video ideas (most profitable first)</summary><ul>${(kit.firstVideoIdeas || []).map(idea => `<li>${escapeHTML(idea.topic)} <small>· score ${escapeHTML(idea.profitScore)}</small></li>`).join('')}</ul></details>
+    <p class="radar-missing">To redo the launch, run it again below; you will be asked to confirm replacing it.</p>`;
+}
+
+function renderNameRows(candidates = []) {
+  return candidates.map(candidate => {
+    const status = candidate.availability?.status || 'not checked';
+    const tone = status === 'available' ? 'approved' : ['unverified', 'not checked'].includes(status) ? 'warning' : 'failed';
+    return `<label class="launch-name-row">
+      <input type="radio" name="launchName" value="${escapeHTML(candidate.name)}" data-status="${escapeHTML(status)}" ${['taken', 'similar_exists'].includes(status) ? 'disabled' : ''}>
+      <b>${escapeHTML(candidate.name)}</b><small>@${escapeHTML(candidate.handle)}</small>
+      <span class="status">${escapeHTML(candidate.score)}</span>
+      <span class="status ${tone}" title="${escapeHTML(candidate.availability?.reason || '')}">${escapeHTML(label(status))}</span>
+    </label>`;
+  }).join('');
+}
+
+function renderLaunchProposal(launch) {
+  ui.launchProposal = launch;
+  const niches = launch.nicheAnalysis?.niches || [];
+  const missing = launch.nicheAnalysis?.missingSignals || [];
+  $('#launch-proposal').innerHTML = `
+    <div class="panel">
+      <p class="eyebrow">STEP 1 · CHOOSE A NICHE</p>
+      ${missing.includes('live_youtube_demand') ? '<p class="radar-missing">Live YouTube demand was not checked (connect YouTube in the walkthrough for live data). Scores use built-in benchmarks.</p>' : ''}
+      <div class="radar-grid">${niches.map(niche => `
+        <label class="panel radar-card launch-niche">
+          <div class="radar-card-head"><span><input type="radio" name="launchNiche" value="${escapeHTML(niche.id)}" ${niche.id === launch.selectedNicheId ? 'checked' : ''}> ${escapeHTML(niche.name)}</span><strong class="radar-score">${escapeHTML(niche.opportunityScore)}<span>/100</span></strong></div>
+          <div class="meta-line">RPM ~$${escapeHTML(niche.rpm.low)}-${escapeHTML(niche.rpm.high)} (${escapeHTML(label(niche.rpm.basis))})${niche.needsDisclaimer ? ' · needs disclaimer' : ''}</div>
+          ${niche.subNiche ? `<p><b>${escapeHTML(niche.subNiche.subNiche)}</b>: ${escapeHTML(niche.subNiche.whyProfitable)}</p>` : ''}
+          <div class="radar-scores">
+            <span><small>Profit</small><b>${escapeHTML(niche.scores.profit)}</b></span>
+            <span><small>Interest</small><b>${escapeHTML(niche.scores.interestFit)}</b></span>
+            <span><small>Ad-safe</small><b>${escapeHTML(niche.scores.policySafety)}</b></span>
+            <span><small>Demand</small><b>${niche.scores.liveDemand ?? 'N/A'}</b></span>
+          </div>
+          <p class="radar-angle">${escapeHTML(niche.monetizationNotes)}</p>
+        </label>`).join('')}</div>
+    </div>
+    <div class="panel">
+      <p class="eyebrow">STEP 2 · CHOOSE A NAME</p>
+      <div id="launch-names">${renderNameRows(launch.nameCandidates || [])}</div>
+      <div class="launch-form">
+        <label><span>Or check your own name</span><input id="launch-custom-name" maxlength="60" placeholder="Your channel name"></label>
+        <button type="button" class="button" data-launch-check-name>Check name</button>
+        <button type="button" class="button ghost" data-launch-more-names>New names for selected niche</button>
+      </div>
+      <div id="launch-name-check"></div>
+    </div>
+    <div class="panel launch-form">
+      <label class="check-row"><input id="launch-activate" type="checkbox"> <span>Activate the autonomous operator with this strategy (every video still needs your approval)</span></label>
+      <button type="button" class="button primary" data-launch-confirm>Confirm launch</button>
+    </div>`;
+}
+
+async function launchAction(handler) {
+  $('#loading').classList.add('active');
+  try {
+    return await handler();
+  } catch (error) {
+    showToast(error.message, 'error');
+    return null;
+  } finally {
+    $('#loading').classList.remove('active');
+  }
+}
+
+$('#launch-form')?.addEventListener('submit', async event => {
+  event.preventDefault();
+  const values = Object.fromEntries(new FormData(event.currentTarget));
+  const completed = ui.state?.channelLaunch?.completed;
+  if (completed && !confirm('Your channel launch is already complete. Run it again and replace the current choices?')) return;
+  const button = $('#launch-run-button');
+  button.disabled = true;
+  button.textContent = 'Researching…';
+  const res = await launchAction(() => api('/api/launch/run', {
+    method: 'POST',
+    body: JSON.stringify({
+      interests: String(values.interests || '').split(',').map(item => item.trim()).filter(Boolean),
+      monthlyBudget: values.monthlyBudget || undefined,
+      facelessOnly: Boolean(values.facelessOnly),
+      force: Boolean(completed)
+    })
+  }));
+  button.disabled = false;
+  button.textContent = 'Find my niche & name';
+  if (res?.result) renderLaunchProposal(res.result);
+});
+
+$('#profit-form')?.addEventListener('submit', async event => {
+  event.preventDefault();
+  const values = Object.fromEntries(new FormData(event.currentTarget));
+  const res = await launchAction(() => api(`/api/profit/estimate?topic=${encodeURIComponent(values.topic)}&length=${encodeURIComponent(values.length)}`));
+  const e = res?.result;
+  if (!e) return;
+  $('#profit-result').innerHTML = `<div class="panel">
+    <p class="eyebrow">PROFIT ESTIMATE · ${escapeHTML(e.confidence)} confidence</p>
+    <h3>${escapeHTML(e.topic)}</h3>
+    <div class="radar-scores">
+      <span><small>Score</small><b>${escapeHTML(e.profitScore)}</b></span>
+      <span><small>Revenue</small><b>${money(e.expectedRevenue)}</b></span>
+      <span><small>Cost</small><b>${money(e.expectedCost)}</b></span>
+      <span><small>Profit</small><b>${money(e.expectedProfit)}</b></span>
+    </div>
+    <div class="meta-line">${escapeHTML(e.nicheName)} · RPM $${escapeHTML(e.rpm.low)}-${escapeHTML(e.rpm.high)} (${escapeHTML(label(e.rpm.basis))}) · ${escapeHTML(e.expectedViews.value)} views (${escapeHTML(label(e.expectedViews.basis))})</div>
+    <ul>${(e.notes || []).map(note => `<li>${escapeHTML(note)}</li>`).join('')}</ul>
+  </div>`;
+});
+
+document.addEventListener('click', async event => {
+  if (!ui.launchProposal) return;
+  const selectedNiche = () => document.querySelector('input[name="launchNiche"]:checked')?.value || ui.launchProposal.selectedNicheId;
+  if (event.target.closest('[data-launch-check-name]')) {
+    const name = $('#launch-custom-name').value.trim();
+    if (!name) return showToast('Type a name to check.', 'error');
+    const res = await launchAction(() => api('/api/launch/check-name', { method: 'POST', body: JSON.stringify({ name, nicheId: selectedNiche() }) }));
+    if (res?.result) $('#launch-names').insertAdjacentHTML('afterbegin', renderNameRows([res.result]));
+  }
+  if (event.target.closest('[data-launch-more-names]')) {
+    const nicheId = selectedNiche();
+    const niche = (ui.launchProposal.nicheAnalysis?.niches || []).find(item => item.id === nicheId);
+    const res = await launchAction(() => api('/api/launch/names', {
+      method: 'POST',
+      body: JSON.stringify({ nicheId, subNiche: niche?.subNiche?.subNiche, audience: niche?.subNiche?.audience })
+    }));
+    if (res?.result) $('#launch-names').innerHTML = renderNameRows(res.result.candidates);
+  }
+  if (event.target.closest('[data-launch-confirm]')) {
+    const picked = document.querySelector('input[name="launchName"]:checked');
+    const name = picked?.value;
+    if (!name) return showToast('Choose a name that is available on YouTube.', 'error');
+    const unverified = picked.dataset.status !== 'available';
+    if (unverified && !confirm(`"${name}" could not be checked against YouTube because YouTube is not connected. Use it anyway? You can check it yourself by searching YouTube for the name and @handle.`)) return;
+    const res = await launchAction(() => api('/api/launch/confirm', {
+      method: 'POST',
+      body: JSON.stringify({ launchId: ui.launchProposal.id, nicheId: selectedNiche(), name, confirmed: true, activate: $('#launch-activate').checked, acceptUnverifiedName: unverified })
+    }));
+    if (res?.result) {
+      ui.launchProposal = null;
+      $('#launch-proposal').innerHTML = '';
+      showToast(`Channel launched as ${name}.`);
+      await refreshDashboard(true);
+    }
+  }
+});
 
 function renderRadar(opportunities = []) {
   const list = $('#radar-list');

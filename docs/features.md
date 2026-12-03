@@ -2,6 +2,7 @@
 
 Detailed walkthroughs of each part of YouTube Automation Agent. For installation and configuration, start with the [README](../README.md).
 
+- [Channel Launch, monetization guard & profit engine](#channel-launch-monetization-guard--profit-engine)
 - [Production readiness](#production-readiness)
 - [Autonomous Channel Operator](#autonomous-channel-operator)
 - [Resumable generation](#resumable-generation)
@@ -19,6 +20,20 @@ Detailed walkthroughs of each part of YouTube Automation Agent. For installation
 - [Activation measurement and privacy](#activation-measurement-and-privacy)
 
 Review Studio, mentioned throughout, is the **Content review** panel for each video.
+
+## Channel Launch, monetization guard & profit engine
+
+**Channel Launch (one time).** Run `npx youtube-automation-agent launch` or open *Channel launch* in the dashboard. The agent:
+
+1. Scores 23 niches on estimated RPM, affiliate potential, advertiser-friendliness, suitability for faceless automated production, and fit with your interests. With YouTube connected it also samples the top videos of the last 180 days per niche for live demand and how open the niche is. With an AI provider it proposes a specific sub-niche for the top three.
+2. Generates channel names (AI plus a built-in generator), scores them for catchiness (length, pronounceability, alliteration, niche relevance, no generic words or brand names), and checks each with YouTube: an exact `@handle` lookup and a channel-name search. "Available" means no matching channel was found on YouTube; it is not a trademark search.
+3. On confirmation, saves the name, channel profile, and a channel strategy with `primaryKpi: revenue`, monetization constraints, and the niche's content pillars, and stores a launch kit with the channel description, keywords, branding brief, first video ideas, monetization roadmap, and setup checklist.
+
+The launch runs once; pass `--force` (CLI) or `force: true` (API) to redo it. YouTube's API cannot create a channel, so create it in YouTube Studio with the chosen name and handle.
+
+**Monetization guard (always on).** Runs inside the quality gate on every video and blocks approval when it finds: content that breaks advertiser-friendly or Community Guidelines; profanity, violence, or other limited-ads themes in the title, tags, thumbnail, or opening; misleading clickbait, tag stuffing, or more than 15 hashtags; a script that is 50%+ identical to a recent one (YouTube's inauthentic, mass-produced content policy is applied to the whole channel); uploaded clips without rights; finance, health, or legal videos without a disclaimer or hosted by an AI avatar; and AI media or affiliate links without disclosure. Disclaimers and AI/affiliate disclosures are added to the description automatically, and children's content is uploaded as made for kids. `GET /api/content/:id/monetization` returns the full report.
+
+**Profit engine (always on).** Each topic gets an RPM range, expected views, revenue, cost, profit, and a 0-100 profit score, each labelled with its basis (`channel_analytics` or `benchmark_estimate`, `channel_average` or `new_channel_assumption`). The Autonomous Operator plans extra ideas and keeps the most profitable; single videos without a topic pick from the most profitable readable trends, launch pillars, and evergreen ideas. Off-niche topics are penalised. Benchmark RPMs are rough public ranges and are replaced by your real revenue per 1,000 views as soon as YouTube Analytics reports it.
 
 ## Production readiness
 
