@@ -109,7 +109,8 @@ Angle: ${strategy.angle}
 Content type: ${strategy.contentType}
 Target audience: ${strategy.targetAudience}
 Keywords: ${(strategy.keywords || []).join(', ')}
-Keep tags under YouTube's 500 character total guidance. Avoid fabricated statistics and unsupported claims.`;
+Keep tags under YouTube's 500 character total guidance. Avoid fabricated statistics and unsupported claims.
+Monetization rules: the title and description must honestly match the video (no misleading clickbait, fake urgency, or ALL CAPS), use advertiser-friendly words, at most 3 hashtags, and no tag stuffing. Include chapter timestamps when the script has clear sections, because chapters keep viewers watching longer.`;
 
     try {
       const response = await this.aiTextService.generateText(prompt, {

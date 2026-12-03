@@ -11,6 +11,10 @@ const { ExportPackService } = require('../utils/export-pack-service');
 const { RunReceiptService } = require('../utils/run-receipt-service');
 const { OpportunityRadarService } = require('../utils/opportunity-radar-service');
 const { ShortsRepurposingService } = require('../utils/shorts-repurposing-service');
+const { ProfitEngine } = require('../utils/profit-engine');
+const { MonetizationComplianceService } = require('../utils/monetization-compliance-service');
+const { ChannelLaunchService } = require('../utils/channel-launch-service');
+const { AITextService } = require('../utils/ai-text-service');
 
 const PROTOCOL_VERSION = '2024-11-05';
 
@@ -125,6 +129,61 @@ const MCP_TOOLS = [
     }
   },
   {
+    name: 'launch_channel',
+    description: 'One-time channel launch: rank the most profitable niches, invent catchy channel names, and check YouTube that each name and @handle is unused. Saves a proposal; nothing is created on YouTube.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        interests: { type: 'array', items: { type: 'string' }, description: 'Topics the owner cares about' },
+        monthlyBudget: { type: 'number', description: 'Monthly production budget in USD' },
+        nicheId: { type: 'string', description: 'Force a specific niche id' },
+        force: { type: 'boolean', description: 'Redo a launch that was already confirmed' }
+      }
+    }
+  },
+  {
+    name: 'confirm_channel_launch',
+    description: 'Confirm the launch proposal: saves the channel name, profile, and revenue-focused strategy that drive every later video. Requires confirmed: true.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        launchId: { type: 'string' },
+        nicheId: { type: 'string' },
+        name: { type: 'string', description: 'Channel name (re-checked against YouTube)' },
+        confirmed: { type: 'boolean' },
+        activate: { type: 'boolean', description: 'Activate the autonomous operator' }
+      },
+      required: ['confirmed']
+    }
+  },
+  {
+    name: 'check_channel_name',
+    description: 'Score a channel name for catchiness and check whether the name or its @handle already exists on YouTube.',
+    inputSchema: {
+      type: 'object',
+      properties: { name: { type: 'string' }, nicheId: { type: 'string' } },
+      required: ['name']
+    }
+  },
+  {
+    name: 'estimate_profit',
+    description: 'Estimate RPM, revenue, cost, and profit for a video topic (uses real channel revenue when available).',
+    inputSchema: {
+      type: 'object',
+      properties: { topic: { type: 'string' }, length: { type: 'string', description: 'short | medium | long' } },
+      required: ['topic']
+    }
+  },
+  {
+    name: 'check_monetization',
+    description: 'Run the YouTube monetization and policy checks on a production.',
+    inputSchema: {
+      type: 'object',
+      properties: { productionId: { type: 'string' } },
+      required: ['productionId']
+    }
+  },
+  {
     name: 'get_content_calendar',
     description: 'Get upcoming scheduled releases and queued editorial ideas.',
     inputSchema: {
@@ -180,6 +239,12 @@ class YouTubeAutomationMCPServer {
     this.receipts = new RunReceiptService(this.db);
     this.radar = new OpportunityRadarService(this.db, this.credentials);
     this.shorts = new ShortsRepurposingService(this.db, null);
+    this.profit = new ProfitEngine(this.db);
+    this.compliance = new MonetizationComplianceService(this.db);
+    this.launch = new ChannelLaunchService(this.db, this.credentials, {
+      profitEngine: this.profit,
+      aiTextService: new AITextService(this.credentials?.credentials || {})
+    });
     this.initialized = true;
   }
 
@@ -255,6 +320,44 @@ class YouTubeAutomationMCPServer {
           style: profile.default_style || 'explainer',
           note: 'Review and queue in the dashboard or call create_content_idea to add to the backlog.'
         };
+      }
+      case 'launch_channel':
+        return this.launch.run({
+          interests: Array.isArray(args.interests) ? args.interests.map(String).slice(0, 10) : [],
+          monthlyBudget: args.monthlyBudget,
+          nicheId: args.nicheId,
+          force: args.force === true
+        });
+      case 'confirm_channel_launch':
+        return this.launch.confirm({
+          launchId: args.launchId,
+          nicheId: args.nicheId,
+          name: args.name,
+          confirmed: args.confirmed === true,
+          activate: args.activate === true
+        });
+      case 'check_channel_name': {
+        const name = String(args.name || '').trim();
+        if (!name || name.length > 60) throw new Error('name must be between 1 and 60 characters');
+        return { ...this.launch.scoreName(name, args.nicheId), availability: await this.launch.checkNameAvailability(name) };
+      }
+      case 'estimate_profit': {
+        const topic = String(args.topic || '').trim();
+        if (!topic || topic.length > 200) throw new Error('topic must be between 1 and 200 characters');
+        return this.profit.estimateTopic(topic, {
+          economics: await this.profit.channelEconomics(),
+          launchProfile: await this.db.getLaunchProfile(),
+          channelStrategy: await this.db.getChannelStrategy(),
+          length: args.length || 'medium'
+        });
+      }
+      case 'check_monetization': {
+        const bundle = await this.db.getProductionBundle(args.productionId);
+        if (!bundle) throw new Error('Production not found');
+        return this.compliance.evaluate(
+          { ...bundle, containsSyntheticMedia: bundle.provenance?.containsSyntheticMedia === true },
+          { launchProfile: await this.db.getLaunchProfile() }
+        );
       }
       case 'get_content_calendar': {
         const days = Math.min(90, Math.max(1, Number(args.days || 14)));

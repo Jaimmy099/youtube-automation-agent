@@ -75,7 +75,8 @@ class SystemTest {
       { name: 'MCP Server Protocol & Tools', test: () => this.testMCPServer() },
       { name: 'Content Opportunity Radar (Outlier Finder)', test: () => this.testOpportunityRadar() },
       { name: 'Localization & Dubbing Studio', test: () => this.testLocalizationDubbingStudio() },
-      { name: 'Feed Simulator, Run Receipts, CLI & Demo Mode', test: () => this.testFeedSimulatorReceiptsAndDemo() }
+      { name: 'Feed Simulator, Run Receipts, CLI & Demo Mode', test: () => this.testFeedSimulatorReceiptsAndDemo() },
+      { name: 'Channel Launch, Monetization Guard & Profit Engine', test: () => this.testChannelLaunchMonetizationProfit() }
     ];
 
     let passed = 0;
@@ -1714,9 +1715,13 @@ class SystemTest {
       }
 
       const bundle = await db.getProductionBundle(productionId);
-      const quality = await new OperatorService(db).runQualityChecks({ ...production, provenance: bundle.provenance }, {});
+      const qualityOperator = new OperatorService(db);
+      // The generation pipeline always adds the required monetization disclosures before review.
+      const disclosedProduction = { ...production, provenance: bundle.provenance };
+      disclosedProduction.seo = qualityOperator.compliance.applyRequiredDisclosures(production.seo || {}, disclosedProduction);
+      const quality = await qualityOperator.runQualityChecks(disclosedProduction, {});
       if (!quality.passed || !quality.checks.find(check => check.id === 'provenance' && check.passed)) {
-        throw new Error('Verified provenance did not satisfy the production quality gate');
+        throw new Error(`Verified provenance did not satisfy the production quality gate: ${quality.blockingFailures.join(', ')}`);
       }
 
       let uploadRequest;
@@ -4467,6 +4472,139 @@ class SystemTest {
         const fs = require('fs').promises;
         await fs.rm(path.dirname(agent.demoAssetsDir), { recursive: true, force: true }).catch(() => {});
       }
+    }
+  }
+
+  async testChannelLaunchMonetizationProfit() {
+    const fs = require('fs').promises;
+    const os = require('os');
+    const { ChannelLaunchService } = require('./utils/channel-launch-service');
+    const { MonetizationComplianceService } = require('./utils/monetization-compliance-service');
+    const { ProfitEngine } = require('./utils/profit-engine');
+    const { OperatorService } = require('./utils/operator-service');
+    const { YouTubeAutomationMCPServer } = require('./mcp/server');
+
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'yaa-launch-'));
+    const db = new Database({ dbPath: path.join(dir, 'launch.db') });
+    await db.initialize();
+    try {
+      // ---- Profit engine
+      const profit = new ProfitEngine(db);
+      const finance = profit.estimateTopic('How to pay off credit card debt', { length: 'medium' });
+      const gaming = profit.estimateTopic('Minecraft speedrun tricks', { length: 'medium' });
+      if (finance.nicheId !== 'personal_finance' || gaming.nicheId !== 'gaming' || finance.profitScore <= gaming.profitScore) {
+        throw new Error('Profit engine did not rank a high-RPM finance topic above a low-RPM gaming topic');
+      }
+      if (finance.rpm.basis !== 'benchmark_estimate' || !finance.notes.length) {
+        throw new Error('Benchmark RPM must be labelled as an estimate');
+      }
+      const measured = profit.estimateTopic('How to pay off credit card debt', { economics: { realRpm: 9, avgViewsPerVideo: 4000, avgCostPerVideo: 5, currency: 'USD' } });
+      if (measured.rpm.basis !== 'channel_analytics' || measured.expectedViews.basis !== 'channel_average' || measured.expectedProfit === null || measured.confidence !== 'high') {
+        throw new Error('Profit engine did not prefer real channel economics');
+      }
+      if (profit.estimateTopic('Budget tips', { length: 'short' }).midrollEligible) {
+        throw new Error('Short videos must not be treated as mid-roll eligible');
+      }
+
+      // ---- Monetization guard
+      const compliance = new MonetizationComplianceService(db);
+      const filler = Array.from({ length: 220 }, (_, i) => `insight${i}`).join(' ');
+      const bad = {
+        strategy: { topic: 'Emergency fund basics' },
+        script: { title: 'FREE MONEY GLITCH', fullScript: `This is a free money glitch with guaranteed returns. ${filler}` },
+        seo: { title: 'You won\'t believe this FREE MONEY GLITCH', description: 'Guaranteed returns, get rich quick!', tags: ['money'] },
+        assets: { audio: { provider: 'openai' } }
+      };
+      const badResult = await compliance.evaluate(bad);
+      for (const id of ['policy_ad_suitability', 'policy_honest_metadata', 'policy_disclaimer', 'policy_ai_disclosure']) {
+        if (!badResult.blockingFailures.includes(id)) throw new Error(`Monetization guard missed ${id}`);
+      }
+      if (badResult.status !== 'not_monetizable') throw new Error('Policy-breaking content must be not_monetizable');
+
+      const good = {
+        strategy: { topic: 'How to build an emergency fund' },
+        script: { title: 'How to Build an Emergency Fund', fullScript: `How to build an emergency fund step by step. ${filler}` },
+        seo: { title: 'How to Build an Emergency Fund', description: 'A practical, step-by-step guide to building an emergency fund.', tags: ['emergency fund', 'saving', 'budget'] },
+        assets: { audio: { provider: 'openai' } }
+      };
+      good.seo = compliance.applyRequiredDisclosures(good.seo, good);
+      const goodResult = await compliance.evaluate(good);
+      if (!goodResult.passed || goodResult.status !== 'monetizable') {
+        throw new Error(`Compliant finance video was blocked: ${goodResult.blockingFailures.join(', ')}`);
+      }
+      const again = compliance.applyRequiredDisclosures(good.seo, good);
+      if (again.description !== good.seo.description) throw new Error('Disclosures must not be added twice');
+
+      await db.saveScript({ title: 'Earlier video', fullScript: good.script.fullScript, mainContent: { sections: [] }, keywords: [] });
+      const duplicate = await compliance.evaluate({ ...good, script: { ...good.script, title: 'A new title' } });
+      if (!duplicate.blockingFailures.includes('policy_original_content')) {
+        throw new Error('Near-duplicate scripts must be blocked as inauthentic content');
+      }
+      const gate = await new OperatorService(db).runQualityChecks(bad, {});
+      if (gate.passed || !gate.checks.some(check => check.category === 'monetization') || gate.monetization?.status !== 'not_monetizable') {
+        throw new Error('Monetization checks are not part of the always-on quality gate');
+      }
+      const kids = await compliance.evaluate({ ...good, strategy: { topic: 'Nursery songs for toddlers', targetAudience: 'Toddlers and preschoolers' } });
+      if (!kids.madeForKids) throw new Error('Children\'s content must be flagged made for kids');
+
+      // ---- One-time channel launch
+      const fakeYouTube = {
+        channels: { list: async ({ forHandle }) => ({ data: { items: forHandle === '@takenname' ? [{ id: 'UC_TAKEN', snippet: { title: 'Taken Name' } }] : [] } }) },
+        search: {
+          list: async params => params.type === 'channel'
+            ? { data: { items: params.q === 'Ledgerly' ? [{ id: { channelId: 'UC_L' }, snippet: { channelTitle: 'Ledgerly' } }] : [] } }
+            : { data: { items: [{ id: { videoId: 'n1' } }, { id: { videoId: 'n2' } }], pageInfo: { totalResults: 1000 } } }
+        },
+        videos: {
+          list: async () => ({ data: { items: [
+            { id: 'n1', snippet: { channelId: 'c1', title: 'One', channelTitle: 'C1' }, statistics: { viewCount: '120000' } },
+            { id: 'n2', snippet: { channelId: 'c2', title: 'Two', channelTitle: 'C2' }, statistics: { viewCount: '80000' } }
+          ] } })
+        }
+      };
+      const launch = new ChannelLaunchService(db, null, { youtubeClient: fakeYouTube, maxNameChecks: 5 });
+      if ((await launch.checkNameAvailability('Taken Name')).status !== 'taken') throw new Error('Taken @handle not detected');
+      if ((await launch.checkNameAvailability('Ledgerly')).status !== 'taken') throw new Error('Existing channel name not detected');
+      if (launch.scoreName('Netflix Money', 'personal_finance').valid) throw new Error('Brand names must be rejected');
+
+      const proposal = await launch.run({ interests: ['money', 'saving'], monthlyBudget: 100 });
+      const niches = proposal.nicheAnalysis.niches;
+      if (!niches.length || niches[0].id !== 'personal_finance' || niches[0].scores.liveDemand === null) {
+        throw new Error('Niche analysis did not rank the interest-matched profitable niche first with live demand');
+      }
+      if (!proposal.selectedName || !proposal.nameCandidates.some(c => c.availability?.status === 'available')) {
+        throw new Error('Launch did not recommend a verified-available name');
+      }
+      let unconfirmed = false;
+      try { await launch.confirm({}); } catch (_e) { unconfirmed = true; }
+      if (!unconfirmed) throw new Error('Launch confirmation must require confirmed: true');
+      let takenRejected = false;
+      try { await launch.confirm({ confirmed: true, name: 'Taken Name' }); } catch (error) { takenRejected = error.status === 409; }
+      if (!takenRejected) throw new Error('A taken name must not be confirmable');
+
+      const confirmed = await launch.confirm({ confirmed: true });
+      if (confirmed.strategy.primary_kpi !== 'revenue' || confirmed.strategy.status !== 'draft' || confirmed.profile.channel_name !== proposal.selectedName) {
+        throw new Error('Confirmed launch did not drive the channel profile and revenue strategy');
+      }
+      const launchProfile = await db.getLaunchProfile();
+      if (launchProfile?.nicheId !== 'personal_finance' || !launchProfile.pillars.length) throw new Error('Launch profile not persisted');
+      let rerunBlocked = false;
+      try { await launch.run({}); } catch (error) { rerunBlocked = error.status === 409; }
+      if (!rerunBlocked) throw new Error('Channel launch must be one-time unless forced');
+
+      // Launch niche steers the profit engine for unclassified topics
+      const steered = profit.estimateTopic('Seven things I learned this year', { launchProfile });
+      if (steered.nicheId !== 'personal_finance') throw new Error('Launch niche did not steer profit estimates');
+
+      // ---- MCP exposure
+      const server = new YouTubeAutomationMCPServer({ db });
+      const tools = (await server.handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} })).result.tools.map(tool => tool.name);
+      for (const required of ['launch_channel', 'confirm_channel_launch', 'check_channel_name', 'estimate_profit', 'check_monetization']) {
+        if (!tools.includes(required)) throw new Error(`MCP server missing tool: ${required}`);
+      }
+    } finally {
+      await db.close();
+      await fs.rm(dir, { recursive: true, force: true });
     }
   }
 }

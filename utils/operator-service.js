@@ -1,11 +1,13 @@
 const fs = require('fs').promises;
 const axios = require('axios');
 const { Logger } = require('./logger');
+const { MonetizationComplianceService } = require('./monetization-compliance-service');
 
 class OperatorService {
   constructor(db) {
     this.db = db;
     this.logger = new Logger('OperatorService');
+    this.compliance = new MonetizationComplianceService(db, { logger: this.logger });
   }
 
   async runQualityChecks(production, profile = {}) {
@@ -135,11 +137,23 @@ class OperatorService {
           : `${unlicensedUploads.length} uploaded scene asset${unlicensedUploads.length === 1 ? '' : 's'} lack rights confirmation`));
     }
 
+    // Always-on YouTube monetization and policy guard. It cannot be disabled:
+    // a video that breaks the rules or cannot earn ad revenue is never approved.
+    const launchProfile = this.db.getLaunchProfile ? await this.db.getLaunchProfile().catch(() => null) : null;
+    const compliance = await this.compliance.evaluate(production, { launchProfile });
+    checks.push(...compliance.checks);
+
     const blockingFailures = checks.filter(check => check.blocking && !check.passed);
     return {
       passed: blockingFailures.length === 0,
       score: Math.round((checks.filter(check => check.passed).length / checks.length) * 100),
       blockingFailures: blockingFailures.map(check => check.id),
+      monetization: {
+        status: compliance.status,
+        niche: compliance.niche,
+        madeForKids: compliance.madeForKids,
+        usesAI: compliance.usesAI
+      },
       checks
     };
   }

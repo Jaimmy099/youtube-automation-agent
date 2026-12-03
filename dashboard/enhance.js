@@ -13,7 +13,7 @@
   const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   const MINI_LABELS = {
-    overview: 'Home', operator: 'Operator', pipeline: 'Pipeline', radar: 'Radar',
+    overview: 'Home', launch: 'Launch', operator: 'Operator', pipeline: 'Pipeline', radar: 'Radar',
     calendar: 'Calendar', analytics: 'Stats', engagement: 'Audience', readiness: 'Checks', settings: 'Setup'
   };
   function ensureMiniLabels() {
@@ -32,6 +32,7 @@
   /* ---------- 1. View choreography ---------- */
   const VIEW_META = {
     overview: ['OPERATOR OVERVIEW', 'Know what happens next.', 'Overview'],
+    launch: ['CHANNEL LAUNCH', 'Pick a profitable niche and a name nobody has.', 'Channel Launch'],
     operator: ['AUTONOMOUS OPERATOR', 'Give YouTube Automation Agent the strategy.', 'Operator'],
     pipeline: ['CONTENT OPERATIONS', 'From idea to published.', 'Pipeline'],
     radar: ['OUTLIER RADAR', 'Find proven demand before producing.', 'Outlier Radar'],

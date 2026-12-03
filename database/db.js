@@ -681,6 +681,21 @@ class Database {
         UNIQUE(production_id, language_code),
         FOREIGN KEY (production_id) REFERENCES productions(id)
       )`,
+      `CREATE TABLE IF NOT EXISTS channel_launches (
+        id TEXT PRIMARY KEY,
+        status TEXT NOT NULL DEFAULT 'proposed',
+        inputs TEXT NOT NULL DEFAULT '{}',
+        niche_analysis TEXT NOT NULL DEFAULT '{}',
+        selected_niche_id TEXT,
+        name_candidates TEXT NOT NULL DEFAULT '[]',
+        selected_name TEXT,
+        handle TEXT,
+        name_availability TEXT,
+        launch_kit TEXT NOT NULL DEFAULT '{}',
+        confirmed_at TEXT,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+      )`,
       `CREATE INDEX IF NOT EXISTS idx_content_opportunities_status_score
        ON content_opportunities(status, overall_score DESC)`,
       `CREATE INDEX IF NOT EXISTS idx_production_localizations_prod
@@ -1741,6 +1756,82 @@ class Database {
       ]
     );
     return this.getChannelStrategy();
+  }
+
+  // One-time channel launch (niche research + unique name)
+  async saveChannelLaunch(launch) {
+    const id = launch.id || this.generateId('launch');
+    await this.executeQuery(
+      `INSERT INTO channel_launches (
+        id, status, inputs, niche_analysis, selected_niche_id, name_candidates,
+        selected_name, handle, name_availability, launch_kit, confirmed_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        status = excluded.status, inputs = excluded.inputs, niche_analysis = excluded.niche_analysis,
+        selected_niche_id = excluded.selected_niche_id, name_candidates = excluded.name_candidates,
+        selected_name = excluded.selected_name, handle = excluded.handle,
+        name_availability = excluded.name_availability, launch_kit = excluded.launch_kit,
+        confirmed_at = excluded.confirmed_at, updated_at = datetime('now')`,
+      [
+        id,
+        launch.status || 'proposed',
+        JSON.stringify(launch.inputs || {}),
+        JSON.stringify(launch.nicheAnalysis || {}),
+        launch.selectedNicheId || null,
+        JSON.stringify(launch.nameCandidates || []),
+        launch.selectedName || null,
+        launch.handle || null,
+        launch.nameAvailability ? JSON.stringify(launch.nameAvailability) : null,
+        JSON.stringify(launch.launchKit || {}),
+        launch.confirmedAt || null
+      ]
+    );
+    return this.getChannelLaunch(id);
+  }
+
+  parseChannelLaunch(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      status: row.status,
+      inputs: JSON.parse(row.inputs || '{}'),
+      nicheAnalysis: JSON.parse(row.niche_analysis || '{}'),
+      selectedNicheId: row.selected_niche_id,
+      nameCandidates: JSON.parse(row.name_candidates || '[]'),
+      selectedName: row.selected_name,
+      handle: row.handle,
+      nameAvailability: row.name_availability ? JSON.parse(row.name_availability) : null,
+      launchKit: JSON.parse(row.launch_kit || '{}'),
+      confirmedAt: row.confirmed_at,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at
+    };
+  }
+
+  async getChannelLaunch(id) {
+    return this.parseChannelLaunch(await this.getRow('SELECT * FROM channel_launches WHERE id = ?', [id]));
+  }
+
+  async getLatestChannelLaunch() {
+    return this.parseChannelLaunch(await this.getRow('SELECT * FROM channel_launches ORDER BY created_at DESC, rowid DESC LIMIT 1'));
+  }
+
+  /** The confirmed launch choices that steer strategy and profit scoring. */
+  async getLaunchProfile() {
+    const row = await this.getRow("SELECT * FROM channel_launches WHERE status = 'confirmed' ORDER BY confirmed_at DESC LIMIT 1");
+    const launch = this.parseChannelLaunch(row);
+    if (!launch) return null;
+    return {
+      launchId: launch.id,
+      nicheId: launch.selectedNicheId,
+      nicheName: launch.launchKit?.niche?.name || null,
+      subNiche: launch.launchKit?.niche?.subNiche || null,
+      channelName: launch.selectedName,
+      handle: launch.handle,
+      pillars: launch.launchKit?.pillars || [],
+      audience: launch.launchKit?.audience || null,
+      confirmedAt: launch.confirmedAt
+    };
   }
 
   deserializeChannelStrategy(row) {

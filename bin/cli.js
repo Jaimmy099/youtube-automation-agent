@@ -52,6 +52,13 @@ ${chalk.white.bold('Commands:')}
     --recipe <recipe-id>            Apply a built-in channel recipe (e.g. faceless-history)
     --from-url <url>                Ingest a GitHub repo, blog post, or article as the source
     --captions <style>              kinetic-pop | karaoke-bold | clean-bottom | classic-srt
+  launch [options]                  One-time channel launch: pick the most profitable niche and a unique name
+    --interests "a,b"               Topics you care about (used to rank niches)
+    --budget <usd>                  Monthly production budget (used for profit estimates)
+    --yes                           Accept the recommended niche and name without prompts
+    --activate                      Activate the autonomous operator with the new strategy
+    --force                         Redo the launch even if it was already completed
+  profit <topic>                    Estimate revenue, cost, and profit for a video topic
   export-pack <productionId>        Build a multi-platform export pack (Shorts, TikTok, Reels, X, LinkedIn)
   receipt <productionId>            Generate a shareable Run Receipt (SVG + Markdown summary)
 
@@ -60,6 +67,7 @@ ${chalk.white.bold('Examples:')}
   npx youtube-automation-agent create "Why the Concorde failed" --short --recipe faceless-history
   npx youtube-automation-agent create --from-url https://github.com/darkzOGx/youtube-automation-agent --short
   npx youtube-automation-agent mcp
+  npx youtube-automation-agent launch --interests "money, saving"
 `);
 }
 
@@ -130,6 +138,151 @@ async function runCreate({ args, flags }) {
   await agent.db?.close().catch(() => {});
 }
 
+async function openLaunchService() {
+  const { Database } = require('../database/db');
+  const { CredentialManager } = require('../utils/credential-manager');
+  const { AITextService } = require('../utils/ai-text-service');
+  const { ChannelLaunchService } = require('../utils/channel-launch-service');
+  const db = new Database();
+  await db.initialize();
+  const credentials = new CredentialManager();
+  await credentials.validateAll().catch(() => false);
+  const launch = new ChannelLaunchService(db, credentials, {
+    aiTextService: new AITextService(credentials.credentials || {})
+  });
+  return { db, launch };
+}
+
+function printNameRow(candidate) {
+  const status = candidate.availability?.status || 'not checked';
+  const colour = status === 'available' ? chalk.green : status === 'unverified' ? chalk.yellow : chalk.red;
+  console.log(`  ${chalk.white.bold(candidate.name.padEnd(22))} @${candidate.handle.padEnd(22)} score ${String(candidate.score).padStart(3)}  ${colour(status)}`);
+}
+
+async function runLaunch({ flags }) {
+  const inquirer = require('inquirer');
+  const { db, launch } = await openLaunchService();
+  try {
+    const status = await launch.getStatus();
+    if (status.completed && !flags.force) {
+      console.log(chalk.green(`\n✓ Channel launch already completed: "${status.profile?.channelName}" (@${status.profile?.handle}) in ${status.profile?.nicheName}.`));
+      console.log(chalk.gray('  Run with --force to redo it.'));
+      return;
+    }
+    const interactive = !flags.yes;
+    let interests = flags.interests ? String(flags.interests).split(',') : [];
+    let monthlyBudget = flags.budget !== undefined ? Number(flags.budget) : undefined;
+    if (interactive && !flags.interests) {
+      const answers = await inquirer.prompt([
+        { type: 'input', name: 'interests', message: 'Topics you are interested in (comma separated, optional):' },
+        { type: 'input', name: 'budget', message: 'Monthly production budget in USD (optional):' }
+      ]);
+      interests = answers.interests.split(',');
+      if (answers.budget) monthlyBudget = Number(answers.budget);
+    }
+
+    console.log(chalk.cyan('\nResearching niches and checking channel names on YouTube...'));
+    const proposal = await launch.run({
+      interests: interests.map(item => item.trim()).filter(Boolean),
+      monthlyBudget: Number.isFinite(monthlyBudget) ? monthlyBudget : undefined,
+      force: Boolean(flags.force)
+    });
+    const niches = proposal.nicheAnalysis.niches;
+    console.log(chalk.white.bold('\nMost profitable niches for you:'));
+    for (const niche of niches.slice(0, 6)) {
+      console.log(`  ${chalk.green(String(niche.opportunityScore).padStart(3))}  ${chalk.white.bold(niche.name)}  RPM ~$${niche.rpm.low}-${niche.rpm.high} (${niche.rpm.basis.replace(/_/g, ' ')})`);
+      if (niche.subNiche) console.log(chalk.gray(`       Sub-niche: ${niche.subNiche.subNiche} — ${niche.subNiche.whyProfitable}`));
+    }
+    if (proposal.nicheAnalysis.missingSignals.includes('live_youtube_demand')) {
+      console.log(chalk.yellow('  Live YouTube demand was not checked (connect YouTube with npm run walkthrough for live data).'));
+    }
+
+    let nicheId = proposal.selectedNicheId;
+    let candidates = proposal.nameCandidates;
+    if (interactive) {
+      ({ nicheId } = await inquirer.prompt([{
+        type: 'list', name: 'nicheId', message: 'Choose your niche:', default: nicheId,
+        choices: niches.map(niche => ({ name: `${niche.name} (score ${niche.opportunityScore})`, value: niche.id }))
+      }]));
+      if (nicheId !== proposal.selectedNicheId) {
+        const entry = niches.find(niche => niche.id === nicheId);
+        candidates = (await launch.suggestNames({ nicheId, subNiche: entry.subNiche?.subNiche, audience: entry.subNiche?.audience })).candidates;
+      }
+    }
+
+    console.log(chalk.white.bold('\nChannel name ideas:'));
+    candidates.slice(0, 12).forEach(printNameRow);
+    const available = candidates.filter(candidate => candidate.availability?.status === 'available');
+    let name = available[0]?.name || null;
+    if (interactive) {
+      const answer = await inquirer.prompt([{
+        type: 'list', name: 'name', message: 'Choose your channel name:',
+        choices: [
+          ...available.map(candidate => ({ name: `${candidate.name} (@${candidate.handle})`, value: candidate.name })),
+          { name: 'Type my own name', value: '__custom__' }
+        ]
+      }]);
+      name = answer.name;
+      if (name === '__custom__') ({ name } = await inquirer.prompt([{ type: 'input', name: 'name', message: 'Channel name:' }]));
+    }
+    if (!name) {
+      console.log(chalk.yellow('\nNo name could be verified as unused on YouTube. Connect YouTube (npm run walkthrough) and run launch again, or pass --yes after connecting.'));
+      return;
+    }
+    const activate = flags.activate === true || (interactive && (await inquirer.prompt([{
+      type: 'confirm', name: 'activate', default: false,
+      message: 'Activate the autonomous operator with this strategy now? (videos still need your approval)'
+    }])).activate);
+
+    const result = await launch.confirm({ launchId: proposal.id, nicheId, name, confirmed: true, activate, acceptUnverifiedName: Boolean(flags['accept-unverified']) });
+    const kit = result.launch.launchKit;
+    console.log(chalk.green.bold(`\n✓ Channel launched: ${kit.channelName} (${kit.handle})`));
+    console.log(chalk.white(`  Niche: ${kit.niche.name}${kit.niche.subNiche ? ` / ${kit.niche.subNiche}` : ''}`));
+    console.log(chalk.white(`  Strategy: ${result.strategy.status}, KPI = revenue, pillars: ${kit.pillars.join(', ')}`));
+    console.log(chalk.white.bold('\nChannel description:'));
+    console.log(chalk.gray(kit.channelDescription));
+    console.log(chalk.white.bold('\nFirst video ideas (most profitable first):'));
+    kit.firstVideoIdeas.slice(0, 5).forEach(idea => console.log(`  • ${idea.topic}`));
+    console.log(chalk.white.bold('\nNext steps:'));
+    kit.setupChecklist.forEach((step, index) => console.log(`  ${index + 1}. ${step}`));
+  } finally {
+    await db.close().catch(() => {});
+  }
+}
+
+async function runProfit({ args, flags }) {
+  const topic = args.join(' ').trim();
+  if (!topic) {
+    console.error(chalk.red('Usage: youtube-automation-agent profit <topic> [--length short|medium|long]'));
+    process.exitCode = 1;
+    return;
+  }
+  const { Database } = require('../database/db');
+  const { ProfitEngine } = require('../utils/profit-engine');
+  const db = new Database();
+  await db.initialize();
+  try {
+    const engine = new ProfitEngine(db);
+    const estimate = engine.estimateTopic(topic, {
+      economics: await engine.channelEconomics(),
+      launchProfile: await db.getLaunchProfile(),
+      channelStrategy: await db.getChannelStrategy(),
+      length: flags.length || 'medium'
+    });
+    console.log(chalk.cyan.bold(`\n${topic}`));
+    console.log(`  Niche:            ${estimate.nicheName}`);
+    console.log(`  RPM:              $${estimate.rpm.low}-${estimate.rpm.high} (${estimate.rpm.basis.replace(/_/g, ' ')})`);
+    console.log(`  Expected views:   ${estimate.expectedViews.value} (${estimate.expectedViews.basis.replace(/_/g, ' ')})`);
+    console.log(`  Expected revenue: $${estimate.expectedRevenue}`);
+    console.log(`  Expected cost:    ${estimate.expectedCost === null ? 'unknown' : `$${estimate.expectedCost}`}`);
+    console.log(`  Expected profit:  ${estimate.expectedProfit === null ? 'unknown' : `$${estimate.expectedProfit}`}`);
+    console.log(`  Profit score:     ${estimate.profitScore}/100 (confidence ${estimate.confidence})`);
+    estimate.notes.forEach(note => console.log(chalk.gray(`  - ${note}`)));
+  } finally {
+    await db.close();
+  }
+}
+
 async function main(argv = process.argv.slice(2)) {
   const parsed = parseArgs(argv);
   if (parsed.flags.version) {
@@ -181,6 +334,14 @@ async function main(argv = process.argv.slice(2)) {
     }
     case 'create': {
       await runCreate(parsed);
+      return;
+    }
+    case 'launch': {
+      await runLaunch(parsed);
+      return;
+    }
+    case 'profit': {
+      await runProfit(parsed);
       return;
     }
     case 'export-pack': {

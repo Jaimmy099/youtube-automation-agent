@@ -88,6 +88,19 @@ curl -X POST http://localhost:3456/api/content/:contentId/approve \
 
 ## Route reference
 
+### Channel launch, profit, and monetization
+
+| Method | Route | Purpose |
+| --- | --- | --- |
+| GET | `/api/launch` | Launch status and the confirmed launch kit |
+| POST | `/api/launch/analyze` | Rank niches only (`interests`, `monthlyBudget`, `facelessOnly`, `region`) |
+| POST | `/api/launch/run` | Rank niches, generate and check names, save a proposal (`force: true` to redo) |
+| POST | `/api/launch/names` | New name ideas for `nicheId`, checked against YouTube |
+| POST | `/api/launch/check-name` | Score one `name` and check it against YouTube |
+| POST | `/api/launch/confirm` | Save the name, profile, and strategy (`confirmed: true`, optional `activate`, `acceptUnverifiedName`) |
+| GET | `/api/profit/estimate?topic=&length=` | Estimated RPM, revenue, cost, and profit for a topic |
+| GET | `/api/content/:productionId/monetization` | Full monetization and policy report for a video |
+
 ### Status and dashboard
 
 | Method | Route | Purpose |
